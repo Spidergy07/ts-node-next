@@ -842,8 +842,12 @@ if (require.main === module) {
 function describeFallback(service: Service) {
   const fallback = service.compilerFallback;
   if (!fallback) return '';
+  const source = ' (TypeScript 6 API from @typescript/typescript6; ';
+  if (!fallback.rejectedPath) {
+    return `${source}${fallback.rejectedName} is not installed)`;
+  }
   const rejected = fallback.rejectedVersion
     ? `${fallback.rejectedName}@${fallback.rejectedVersion}`
     : fallback.rejectedName;
-  return ` (TypeScript 6 API from @typescript/typescript6; ${rejected} has no JavaScript API)`;
+  return `${source}${rejected} has no JavaScript API)`;
 }

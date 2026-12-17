@@ -6,7 +6,6 @@
  * SchemaStore.
  */
 
-import axios from 'axios';
 import { resolve } from 'path';
 import { writeFileSync } from 'fs';
 
@@ -87,11 +86,13 @@ async function main() {
 }
 
 export async function getSchemastoreSchema() {
-  const { data: schemastoreSchema } = await axios.get(
-    'https://schemastore.azurewebsites.net/schemas/json/tsconfig.json',
-    { responseType: 'json' }
+  // Global fetch (node 18+) instead of axios, to keep the dev dependency tree small.
+  const response = await (globalThis as any).fetch(
+    'https://json.schemastore.org/tsconfig.json'
   );
-  return schemastoreSchema;
+  if (!response.ok)
+    throw new Error(`Failed to download tsconfig schema: ${response.status}`);
+  return await response.json();
 }
 
 main();

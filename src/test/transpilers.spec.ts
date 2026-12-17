@@ -44,11 +44,16 @@ test.suite('swc', (test) => {
     // Error looks like:
     // unknown variant `invalid`, expected one of `es3`, `es5`, `es2015`, `es2016`, `es2017`, `es2018`, `es2019`, `es2020`, `es2021` at line 1 column 28
     const match = msg!.match(/unknown variant.*, expected one of (.*) at line/);
-    expect(match).toBeDefined();
-    const targets = match![1].split(', ').map((v: string) => v.slice(1, -1));
+    // Newer swc versions say "Unknown ES version: invalid" and no longer list
+    // the valid targets, so this half of the check only runs on older swc.
+    if (match) {
+      const targets = match[1].split(', ').map((v: string) => v.slice(1, -1));
 
-    for (const target of targets) {
-      expect([...swcTranspiler.targetMapping.values()]).toContain(target);
+      for (const target of targets) {
+        expect([...swcTranspiler.targetMapping.values()]).toContain(target);
+      }
+    } else {
+      expect(msg).toMatch(/Unknown ES version/);
     }
   });
 
@@ -148,7 +153,7 @@ test.suite('swc', (test) => {
     });
   });
 
-  test.suite('preserves import assertions for json imports', (test) => {
+  test.suite('emits import attributes for json import assertions', (test) => {
     test.runIf(tsSupportsImportAssertions);
     test(
       'basic json import',
@@ -158,8 +163,10 @@ test.suite('swc', (test) => {
         import document from './document.json' assert {type: 'json'};
         document;
       `,
+      // swc is configured to print import attributes (`with`), which is the
+      // syntax node 22+ accepts; `assert` was removed from node.
       outdent`
-        import document from './document.json' assert {
+        import document from './document.json' with {
             type: 'json'
         };
         document;

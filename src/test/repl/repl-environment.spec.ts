@@ -146,7 +146,7 @@ test.suite(
     }
 
     // Executable is `ts-node` on Posix, `bin.js` on Windows due to Windows shimming limitations (this is determined by package manager)
-    const tsNodeExe = expect.stringMatching(/\b(ts-node|bin.js)$/);
+    const tsNodeExe = expect.stringMatching(/\b(ts-node|ts-node-next|bin.js)$/);
 
     test('stdin', async (t) => {
       const { stdout } = await execTester({

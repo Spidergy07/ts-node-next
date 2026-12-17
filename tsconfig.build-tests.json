@@ -1,0 +1,10 @@
+// Compiles src/ including src/test/ for the upstream ava suite.
+// tsconfig.build-dist.json excludes the tests so they stay out of the package
+// (ts-node 10.9.2 added that exclude, which also stopped the tests from being built).
+{
+  "extends": "./tsconfig.build-dist.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "temp/tsconfig.build-tests.tsbuildinfo"
+  },
+  "exclude": []
+}

@@ -106,9 +106,13 @@ export function createResolverFunctions(kwargs: {
     ): (TSCommon.ResolvedModule | undefined)[] => {
       return moduleNames.map((moduleName, i) => {
         const mode = containingSourceFile
-          ? (ts as any as TSInternal).getModeForResolutionAtIndex?.(
+          ? // TS 5.x added a required compilerOptions argument; without it the
+            // mode is always undefined and NodeNext "exports" resolve as CommonJS.
+            // Older TS versions ignore the extra argument.
+            (ts as any as TSInternal).getModeForResolutionAtIndex?.(
               containingSourceFile,
-              i
+              i,
+              config.options
             )
           : undefined;
         let { resolvedModule } = ts.resolveModuleName(

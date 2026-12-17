@@ -710,6 +710,7 @@ export function createFromPreloadedConfig(
       filenamesAbsolute: [],
       diagnosticsIgnored: [
         6059, // "'rootDir' is expected to contain all source files."
+        5011, // TS 6+: "The common source directory of ... The 'rootDir' setting must be explicitly set". ts-node sets an outDir but never writes there.
         18002, // "The 'files' list in config file is empty."
         18003, // "No inputs were found in config file."
         ...(options.experimentalTsImportSpecifiers
@@ -1402,13 +1403,13 @@ export function createFromPreloadedConfig(
     config.options.module === ts.ModuleKind.ESNext
   );
   /**
-   * node16 or nodenext
+   * node16, node18, node20 or nodenext
    * [MUST_UPDATE_FOR_NEW_MODULEKIND]
    */
-  const isNodeModuleType =
-    (ts.ModuleKind.Node16 && config.options.module === ts.ModuleKind.Node16) ||
-    (ts.ModuleKind.NodeNext &&
-      config.options.module === ts.ModuleKind.NodeNext);
+  const tsModuleKinds = ts.ModuleKind as unknown as Record<string, number | undefined>;
+  const isNodeModuleType = ['Node16', 'Node18', 'Node20', 'NodeNext'].some(
+    (kind) => tsModuleKinds[kind] !== undefined && config.options.module === tsModuleKinds[kind]
+  );
   const getOutputForceCommonJS = createTranspileOnlyGetOutputFunction(
     ts.ModuleKind.CommonJS
   );

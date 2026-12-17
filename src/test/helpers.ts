@@ -27,14 +27,14 @@ export const PROJECT_TRANSPILE_ONLY = join(
   TEST_DIR,
   'tsconfig-transpile-only.json'
 );
-export const BIN_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node');
+export const BIN_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node-next');
 export const BIN_PATH_JS = join(TEST_DIR, 'node_modules/ts-node/dist/bin.js');
 export const BIN_SCRIPT_PATH = join(
   TEST_DIR,
-  'node_modules/.bin/ts-node-script'
+  'node_modules/.bin/ts-node-next-script'
 );
-export const BIN_CWD_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node-cwd');
-export const BIN_ESM_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node-esm');
+export const BIN_CWD_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node-next-cwd');
+export const BIN_ESM_PATH = join(TEST_DIR, 'node_modules/.bin/ts-node-next-esm');
 
 process.chdir(TEST_DIR);
 //#endregion
@@ -138,6 +138,14 @@ export async function installTsNode() {
       try {
         rimrafSync(join(TEST_DIR, 'node_modules'));
         await promisify(childProcessExec)(`npm install`, { cwd: TEST_DIR });
+        // Without this the tests use the repo's own typescript dev dependency.
+        // TS_NODE_TEST_TYPESCRIPT installs another version next to the tarball.
+        if (process.env.TS_NODE_TEST_TYPESCRIPT) {
+          await promisify(childProcessExec)(
+            `npm install --no-save typescript@${process.env.TS_NODE_TEST_TYPESCRIPT}`,
+            { cwd: TEST_DIR }
+          );
+        }
         const packageLockPath = join(TEST_DIR, 'package-lock.json');
         existsSync(packageLockPath) && unlinkSync(packageLockPath);
         break;

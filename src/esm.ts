@@ -4,6 +4,7 @@ import { extname } from 'path';
 import * as assert from 'assert';
 import { normalizeSlashes, versionGteLt } from './util';
 import { createRequire } from 'module';
+import { types as utilTypes } from 'util';
 
 // Note: On Windows, URLs look like this: file:///D:/dev/@TypeStrong/ts-node-examples/foo.ts
 
@@ -203,6 +204,8 @@ export function createEsmHooks(tsNodeService: Service) {
       }
 
       return { format, source };
+    }).catch((error) => {
+      throw toCloneableError(error);
     });
   }
 
@@ -539,6 +542,24 @@ function createEsmHooksCore(tsNodeService: Service) {
     transformSource,
     transformLoadedSource,
   };
+}
+
+/**
+ * Async hooks run on a separate loader thread (node 20+), and node copies a
+ * thrown value to the main thread.  `TSError` is not a native Error, so it
+ * arrives as an empty object and the type errors are lost.  Copy it into a
+ * native Error, which keeps the message, stack and diagnostic codes.
+ */
+function toCloneableError(error: unknown): unknown {
+  const isNativeError = utilTypes.isNativeError as (value: unknown) => boolean;
+  if (!(error instanceof Error) || isNativeError(error)) return error;
+  const copy = new Error(error.message) as Error & Record<string, unknown>;
+  copy.name = error.name;
+  if (error.stack !== undefined) copy.stack = error.stack;
+  for (const key of Object.keys(error)) {
+    copy[key] = (error as unknown as Record<string, unknown>)[key];
+  }
+  return copy;
 }
 
 async function addShortCircuitFlag<T>(fn: () => Promise<T>) {

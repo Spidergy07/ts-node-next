@@ -296,7 +296,9 @@ test.suite(
     test('interactive repl should not ignore them if they occur in other files', async (t) => {
       const { stdout, stderr } = await execTester({
         flags: '-i',
-        stdin: `import './repl-ignored-diagnostics/index.ts';\n`,
+        // No `.ts` extension: TypeScript 5+ reports TS5097 for it unless
+        // allowImportingTsExtensions is set, which hides the error under test.
+        stdin: `import './repl-ignored-diagnostics/index';\n`,
       });
       expect(stderr).toContain(diagnosticMessage);
     });

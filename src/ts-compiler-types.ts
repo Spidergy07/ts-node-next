@@ -129,7 +129,8 @@ export interface TSInternal {
   // Added in TS 4.7
   getModeForResolutionAtIndex?(
     file: TSInternal.SourceFileImportsList,
-    index: number
+    index: number,
+    compilerOptions?: _ts.CompilerOptions
   ): _ts.SourceFile['impliedNodeFormat'];
 }
 /** @internal */

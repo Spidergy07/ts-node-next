@@ -1200,7 +1200,10 @@ test('Detect when typescript adds new ModuleKind values; flag as a failure so we
   } else {
     check(100, 'Node12', false);
   }
+  check(101, 'Node18', false);
+  check(102, 'Node20', false);
   check(199, 'NodeNext', false);
+  check(200, 'Preserve', false);
   const actualKeys = Object.keys(ts.ModuleKind);
   actualKeys.sort();
   foundKeys.sort();

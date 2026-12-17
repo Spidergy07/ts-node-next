@@ -80,6 +80,11 @@ targetMapping.set(/* ts.ScriptTarget.ES2019 */ 6, 'es2019');
 targetMapping.set(/* ts.ScriptTarget.ES2020 */ 7, 'es2020');
 targetMapping.set(/* ts.ScriptTarget.ES2021 */ 8, 'es2021');
 targetMapping.set(/* ts.ScriptTarget.ES2022 */ 9, 'es2022');
+targetMapping.set(/* ts.ScriptTarget.ES2023 */ 10, 'es2023');
+targetMapping.set(/* ts.ScriptTarget.ES2024 */ 11, 'es2024');
+// TypeScript 6 and 7 default `target` to ES2025. swc versions without es2025
+// are handled by the probe in createSwcOptions, which steps down to es2024.
+targetMapping.set(/* ts.ScriptTarget.ES2025 */ 12, 'es2025');
 targetMapping.set(/* ts.ScriptTarget.ESNext */ 99, 'esnext');
 
 type SwcTarget = typeof swcTargets[number];
@@ -98,6 +103,9 @@ const swcTargets = [
   'es2020',
   'es2021',
   'es2022',
+  'es2023',
+  'es2024',
+  'es2025',
   'esnext',
 ] as const;
 
@@ -111,7 +119,10 @@ const ModuleKind = {
   ES2020: 6,
   ESNext: 99,
   Node16: 100,
+  Node18: 101,
+  Node20: 102,
   NodeNext: 199,
+  Preserve: 200,
 } as const;
 
 const JsxEmit = {
@@ -161,7 +172,12 @@ export function createSwcOptions(
   }
   swcTarget = swcTargets[swcTargetIndex];
   const keepClassNames = target! >= /* ts.ScriptTarget.ES2016 */ 3;
-  const isNodeModuleKind = module === ModuleKind.Node16 || module === ModuleKind.NodeNext;
+  const moduleKind = module as number | undefined;
+  const isNodeModuleKind =
+    moduleKind === ModuleKind.Node16 ||
+    moduleKind === ModuleKind.Node18 ||
+    moduleKind === ModuleKind.Node20 ||
+    moduleKind === ModuleKind.NodeNext;
   // swc only supports these 4x module options [MUST_UPDATE_FOR_NEW_MODULEKIND]
   const moduleType =
     module === ModuleKind.CommonJS

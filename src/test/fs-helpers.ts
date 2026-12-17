@@ -57,7 +57,7 @@ function projectInternal(cwd: string) {
   }
   function rm() {
     try {
-      fs.rmdirSync(cwd, { recursive: true });
+      (fs as any).rmSync(cwd, { recursive: true, force: true });
     } catch (err) {
       if (fs.existsSync(cwd)) throw err;
     }
