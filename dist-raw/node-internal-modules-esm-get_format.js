@@ -56,7 +56,7 @@ const { getPackageType } = nodeEsmResolver;
  * @param {string} url
  * @param {{}} context
  * @param {any} defaultGetFormatUnused
- * @returns {ReturnType<import('../src/esm').NodeLoaderHooksAPI1.GetFormatHook>}
+ * @returns {{format: import('../src/esm').NodeLoaderHooksFormat}}
  */
 function defaultGetFormat(url, context, defaultGetFormatUnused) {
   if (StringPrototypeStartsWith(url, 'node:')) {

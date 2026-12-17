@@ -25,10 +25,13 @@ import {
   createFromPreloadedConfig,
   DEFAULTS,
   ExperimentalSpecifierResolution,
+  Service,
 } from './index';
 import type { TSInternal } from './ts-compiler-types';
 import { addBuiltinLibsToObject } from '../dist-raw/node-internal-modules-cjs-helpers';
 import { callInChild } from './child/spawn-child';
+import { getEsmHookMode } from './child/esm-hook-mode';
+import { createSyncEsmHooks } from './esm';
 import { findAndReadConfig } from './configuration';
 
 /**
@@ -93,6 +96,39 @@ export function bootstrap(state: BootstrapState) {
     }
   }
   return phase4(state);
+}
+
+/**
+ * Run the bootstrap phases that only compute state, stopping before `phase4`
+ * executes anything.  Used by the `--esm` child process, which must hand the
+ * config to the ESM loader thread before running the entrypoint.
+ * @internal
+ */
+export function bootstrapUntilPhase4(state: BootstrapState) {
+  state.phase2Result ??= phase2(state);
+  state.phase3Result ??= phase3(state);
+}
+
+/**
+ * Create a ts-node service from a config that was preloaded, and possibly
+ * marshalled across a thread or process boundary.
+ * @internal
+ */
+export function createServiceFromPreloadedConfig(
+  preloadedConfig: ReturnType<typeof phase3>['preloadedConfig'],
+  evalAwarePartialHost?: EvalAwarePartialHost
+) {
+  return createFromPreloadedConfig({
+    // Since this struct may have been marshalled across thread or process boundaries, we must restore
+    // un-marshall-able values.
+    ...preloadedConfig,
+    options: {
+      ...preloadedConfig.options,
+      readFile: evalAwarePartialHost?.readFile ?? undefined,
+      fileExists: evalAwarePartialHost?.fileExists ?? undefined,
+      tsTrace: DEFAULTS.tsTrace,
+    },
+  });
 }
 
 function parseArgv(argv: string[], entrypointArgs: Record<string, any>) {
@@ -540,22 +576,22 @@ function phase4(payload: BootstrapState) {
   }
 
   // Register the TypeScript compiler instance.
-  const service = createFromPreloadedConfig({
-    // Since this struct may have been marshalled across thread or process boundaries, we must restore
-    // un-marshall-able values.
-    ...preloadedConfig,
-    options: {
-      ...preloadedConfig.options,
-      readFile: evalAwarePartialHost?.readFile ?? undefined,
-      fileExists: evalAwarePartialHost?.fileExists ?? undefined,
-      tsTrace: DEFAULTS.tsTrace,
-    },
-  });
+  const service = createServiceFromPreloadedConfig(
+    preloadedConfig,
+    evalAwarePartialHost
+  );
   register(service);
-  if (isInChildProcess)
-    (
-      require('./child/child-loader') as typeof import('./child/child-loader')
-    ).lateBindHooks(createEsmHooks(service));
+  if (isInChildProcess) {
+    const childLoader =
+      require('./child/child-loader') as typeof import('./child/child-loader');
+    if (getEsmHookMode() === 'sync') {
+      childLoader.lateBindSyncHooks(createSyncEsmHooks(service));
+    } else {
+      // With `module.register()` this only reaches the main thread's copy of
+      // the loader; the loader thread binds its own hooks in `initialize()`.
+      childLoader.lateBindHooks(createEsmHooks(service));
+    }
+  }
 
   // Bind REPL service to ts-node compiler service (chicken-and-egg problem)
   replStuff?.repl.setService(service);
@@ -566,14 +602,16 @@ function phase4(payload: BootstrapState) {
   if (version === 2) {
     console.log(`ts-node v${VERSION}`);
     console.log(`node ${process.version}`);
-    console.log(`compiler v${service.ts.version}`);
+    console.log(`compiler v${service.ts.version}${describeFallback(service)}`);
     process.exit(0);
   }
   if (version >= 3) {
     console.log(`ts-node v${VERSION} ${dirname(__dirname)}`);
     console.log(`node ${process.version}`);
     console.log(
-      `compiler v${service.ts.version} ${service.compilerPath ?? ''}`
+      `compiler v${service.ts.version} ${
+        service.compilerPath ?? ''
+      }${describeFallback(service)}`
     );
     process.exit(0);
   }
@@ -798,4 +836,14 @@ function evalAndExitOnTsError(
 
 if (require.main === module) {
   main();
+}
+
+/** Explain, in `-vv` output, that the TypeScript 6 API replaced the requested compiler. */
+function describeFallback(service: Service) {
+  const fallback = service.compilerFallback;
+  if (!fallback) return '';
+  const rejected = fallback.rejectedVersion
+    ? `${fallback.rejectedName}@${fallback.rejectedVersion}`
+    : fallback.rejectedName;
+  return ` (TypeScript 6 API from @typescript/typescript6; ${rejected} has no JavaScript API)`;
 }

@@ -1,11 +1,5 @@
 import { register, RegisterOptions, Service } from './index';
-import {
-  parse as parseUrl,
-  format as formatUrl,
-  UrlWithStringQuery,
-  fileURLToPath,
-  pathToFileURL,
-} from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { extname } from 'path';
 import * as assert from 'assert';
 import { normalizeSlashes, versionGteLt } from './util';
@@ -118,13 +112,16 @@ export function registerAndCreateEsmHooks(opts?: RegisterOptions) {
   return createEsmHooks(tsNodeInstance);
 }
 
-export function createEsmHooks(tsNodeService: Service) {
-  tsNodeService.enableExperimentalEsmLoaderInterop();
+/**
+ * Like `registerAndCreateEsmHooks`, for `module.registerHooks()`.
+ * @internal
+ */
+export function registerAndCreateSyncEsmHooks(opts?: RegisterOptions) {
+  return createSyncEsmHooks(register(opts));
+}
 
-  // Custom implementation that considers additional file extensions and automatically adds file extensions
-  const nodeResolveImplementation = tsNodeService.getNodeEsmResolver();
-  const nodeGetFormatImplementation = tsNodeService.getNodeEsmGetFormat();
-  const extensions = tsNodeService.extensions;
+export function createEsmHooks(tsNodeService: Service) {
+  const core = createEsmHooksCore(tsNodeService);
 
   const hooksAPI = filterHooksByAPIVersion({
     resolve,
@@ -132,23 +129,6 @@ export function createEsmHooks(tsNodeService: Service) {
     getFormat,
     transformSource,
   });
-
-  function isFileUrlOrNodeStyleSpecifier(parsed: UrlWithStringQuery) {
-    // We only understand file:// URLs, but in node, the specifier can be a node-style `./foo` or `foo`
-    const { protocol } = parsed;
-    return protocol === null || protocol === 'file:';
-  }
-
-  /**
-   * Named "probably" as a reminder that this is a guess.
-   * node does not explicitly tell us if we're resolving the entrypoint or not.
-   */
-  function isProbablyEntrypoint(specifier: string, parentURL: string) {
-    return parentURL === undefined && specifier.startsWith('file://');
-  }
-  // Side-channel between `resolve()` and `load()` hooks
-  const rememberIsProbablyEntrypoint = new Set();
-  const rememberResolvedViaCommonjsFallback = new Set();
 
   async function resolve(
     specifier: string,
@@ -166,56 +146,23 @@ export function createEsmHooks(tsNodeService: Service) {
     ): ReturnType<typeof resolve> {
       try {
         const resolution = await cb();
-        if (
-          resolution?.url &&
-          isProbablyEntrypoint(specifier, context.parentURL)
-        )
-          rememberIsProbablyEntrypoint.add(resolution.url);
+        core.rememberEntrypoint(specifier, context, resolution);
         return resolution;
       } catch (esmResolverError) {
-        if (!isProbablyEntrypoint(specifier, context.parentURL))
-          throw esmResolverError;
-        try {
-          let cjsSpecifier = specifier;
-          // Attempt to convert from ESM file:// to CommonJS path
-          try {
-            if (specifier.startsWith('file://'))
-              cjsSpecifier = fileURLToPath(specifier);
-          } catch {}
-          const resolution = pathToFileURL(
-            createRequire(process.cwd()).resolve(cjsSpecifier)
-          ).toString();
-          rememberIsProbablyEntrypoint.add(resolution);
-          rememberResolvedViaCommonjsFallback.add(resolution);
-          return { url: resolution, format: 'commonjs' };
-        } catch (commonjsResolverError) {
-          throw esmResolverError;
-        }
+        return core.resolveEntrypointViaCommonjs(
+          specifier,
+          context,
+          esmResolverError
+        );
       }
     }
 
     return addShortCircuitFlag(async () => {
-      const parsed = parseUrl(specifier);
-      const { pathname, protocol, hostname } = parsed;
-
-      if (!isFileUrlOrNodeStyleSpecifier(parsed)) {
+      if (!core.shouldResolve(specifier)) {
         return entrypointFallback(defer);
       }
-
-      if (protocol !== null && protocol !== 'file:') {
-        return entrypointFallback(defer);
-      }
-
-      // Malformed file:// URL?  We should always see `null` or `''`
-      if (hostname) {
-        // TODO file://./foo sets `hostname` to `'.'`.  Perhaps we should special-case this.
-        return entrypointFallback(defer);
-      }
-
-      // pathname is the path to be resolved
-
       return entrypointFallback(() =>
-        nodeResolveImplementation.defaultResolve(
+        core.nodeResolveImplementation.defaultResolve(
           specifier,
           context,
           defaultResolve
@@ -239,15 +186,7 @@ export function createEsmHooks(tsNodeService: Service) {
     return addShortCircuitFlag(async () => {
       // If we get a format hint from resolve() on the context then use it
       // otherwise call the old getFormat() hook using node's old built-in defaultGetFormat() that ships with ts-node
-      const format =
-        context.format ??
-        (
-          await getFormat(
-            url,
-            context,
-            nodeGetFormatImplementation.defaultGetFormat
-          )
-        ).format;
+      const format = core.formatForLoad(url, context);
 
       let source = undefined;
       if (format !== 'builtin' && format !== 'commonjs') {
@@ -260,27 +199,7 @@ export function createEsmHooks(tsNodeService: Service) {
           },
           defaultLoad
         );
-
-        if (rawSource === undefined || rawSource === null) {
-          throw new Error(
-            `Failed to load raw source: Format was '${format}' and url was '${url}''.`
-          );
-        }
-
-        // Emulate node's built-in old defaultTransformSource() so we can re-use the old transformSource() hook
-        const defaultTransformSource: typeof transformSource = async (
-          source,
-          _context,
-          _defaultTransformSource
-        ) => ({ source });
-
-        // Call the old hook
-        const { source: transformedSource } = await transformSource(
-          rawSource,
-          { url, format },
-          defaultTransformSource
-        );
-        source = transformedSource;
+        source = core.transformLoadedSource(url, format, rawSource);
       }
 
       return { format, source };
@@ -292,23 +211,232 @@ export function createEsmHooks(tsNodeService: Service) {
     context: {},
     defaultGetFormat: typeof getFormat
   ): Promise<{ format: NodeLoaderHooksFormat }> {
+    // ts-node's own defaultGetFormat is synchronous; node's old API passed an async one.
+    return core.getFormat(url, context, defaultGetFormat as any);
+  }
+
+  async function transformSource(
+    source: string | Buffer,
+    context: { url: string; format: NodeLoaderHooksFormat },
+    defaultTransformSource: typeof transformSource
+  ): Promise<{ source: string | Buffer }> {
+    if (source === null || source === undefined) {
+      throw new Error('No source');
+    }
+    const transformed = core.transformSource(source, context.url);
+    if (transformed === undefined)
+      return defaultTransformSource(source, context, defaultTransformSource);
+    return { source: transformed };
+  }
+
+  return hooksAPI;
+}
+
+/**
+ * Hooks for `module.registerHooks()` (node 22.15+, 23.5+).  They run
+ * synchronously on the main thread, so they share the ts-node service, and
+ * its type-checker, with the CommonJS `require()` hooks.  `module.register()`,
+ * which runs hooks on a separate thread, is deprecated in node 26 (DEP0205).
+ * @internal
+ */
+export interface NodeSyncLoaderHooks {
+  resolve(
+    specifier: string,
+    context: { parentURL?: string; conditions?: readonly string[] },
+    nextResolve: (
+      specifier: string,
+      context?: any
+    ) => { url: string; format?: string | null }
+  ): { url: string; format?: string | null; shortCircuit?: boolean };
+  load(
+    url: string,
+    context: {
+      format?: string | null;
+      conditions?: readonly string[];
+      importAttributes?: Record<string, string>;
+    },
+    nextLoad: (
+      url: string,
+      context?: any
+    ) => { format?: string | null; source?: string | Buffer | null }
+  ): {
+    format?: string | null;
+    source?: string | Buffer | null;
+    shortCircuit?: boolean;
+  };
+}
+
+/** @internal */
+export function createSyncEsmHooks(
+  tsNodeService: Service
+): NodeSyncLoaderHooks {
+  const core = createEsmHooksCore(tsNodeService);
+
+  // `require()` also passes through hooks registered with `registerHooks()`.
+  // ts-node's CommonJS support works through `require.extensions`, so leave
+  // `require()` to node and only take part in `import`.
+  function isRequire(context: { conditions?: readonly string[] }) {
+    return context.conditions?.includes('require') ?? false;
+  }
+
+  return {
+    resolve(specifier, context, nextResolve) {
+      if (isRequire(context)) return nextResolve(specifier, context);
+      const parentContext = context as { parentURL: string };
+      const attempt = () =>
+        core.shouldResolve(specifier)
+          ? core.nodeResolveImplementation.defaultResolve(
+              specifier,
+              parentContext,
+              undefined
+            )
+          : nextResolve(specifier, context);
+      let resolution: { url: string; format?: string | null };
+      try {
+        resolution = attempt();
+        core.rememberEntrypoint(specifier, parentContext, resolution);
+      } catch (esmResolverError) {
+        resolution = core.resolveEntrypointViaCommonjs(
+          specifier,
+          parentContext,
+          esmResolverError
+        );
+      }
+      return { ...resolution, shortCircuit: true };
+    },
+    load(url, context, nextLoad) {
+      if (isRequire(context)) return nextLoad(url, context);
+      const format = core.formatForLoad(url, context as any);
+      if (format === 'builtin') return nextLoad(url, context);
+      if (format === 'commonjs') {
+        // Undefined source: node loads the file with the CommonJS loader, where
+        // ts-node's `require.extensions` hooks compile it.
+        return { format, source: undefined, shortCircuit: true };
+      }
+      const { source: rawSource } = nextLoad(url, { ...context, format });
+      return {
+        format,
+        source: core.transformLoadedSource(url, format, rawSource),
+        shortCircuit: true,
+      };
+    },
+  };
+}
+
+/**
+ * Logic shared by the asynchronous (`--loader`, `module.register()`) and the
+ * synchronous (`module.registerHooks()`) hooks.  Everything here is
+ * synchronous.
+ */
+function createEsmHooksCore(tsNodeService: Service) {
+  tsNodeService.enableExperimentalEsmLoaderInterop();
+
+  // Custom implementation that considers additional file extensions and automatically adds file extensions
+  const nodeResolveImplementation = tsNodeService.getNodeEsmResolver();
+  const nodeGetFormatImplementation = tsNodeService.getNodeEsmGetFormat();
+  const extensions = tsNodeService.extensions;
+
+  function isFileUrlOrNodeStyleSpecifier(parsed: ParsedSpecifier) {
+    // We only understand file:// URLs, but in node, the specifier can be a node-style `./foo` or `foo`
+    const { protocol } = parsed;
+    return protocol === null || protocol === 'file:';
+  }
+
+  /**
+   * Named "probably" as a reminder that this is a guess.
+   * node does not explicitly tell us if we're resolving the entrypoint or not.
+   */
+  function isProbablyEntrypoint(specifier: string, parentURL: string) {
+    return parentURL === undefined && specifier.startsWith('file://');
+  }
+  // Side-channel between `resolve()` and `load()` hooks
+  const rememberIsProbablyEntrypoint = new Set();
+  const rememberResolvedViaCommonjsFallback = new Set();
+
+  /** False when the specifier must be resolved by node, not by ts-node */
+  function shouldResolve(specifier: string) {
+    const parsed = parseSpecifier(specifier);
+    const { protocol, hostname } = parsed;
+
+    if (!isFileUrlOrNodeStyleSpecifier(parsed)) return false;
+    if (protocol !== null && protocol !== 'file:') return false;
+    // Malformed file:// URL?  We should always see `null` or `''`
+    // TODO file://./foo sets `hostname` to `'.'`.  Perhaps we should special-case this.
+    if (hostname) return false;
+    return true;
+  }
+
+  function rememberEntrypoint(
+    specifier: string,
+    context: { parentURL: string },
+    resolution: { url?: string } | undefined
+  ) {
+    if (resolution?.url && isProbablyEntrypoint(specifier, context.parentURL))
+      rememberIsProbablyEntrypoint.add(resolution.url);
+  }
+
+  // See: https://github.com/nodejs/node/discussions/41711
+  // nodejs will likely implement a similar fallback.  Till then, we can do our users a favor and fallback today.
+  function resolveEntrypointViaCommonjs(
+    specifier: string,
+    context: { parentURL: string },
+    esmResolverError: unknown
+  ): { url: string; format: NodeLoaderHooksFormat } {
+    if (!isProbablyEntrypoint(specifier, context.parentURL))
+      throw esmResolverError;
+    try {
+      let cjsSpecifier = specifier;
+      // Attempt to convert from ESM file:// to CommonJS path
+      try {
+        if (specifier.startsWith('file://'))
+          cjsSpecifier = fileURLToPath(specifier);
+      } catch {}
+      const resolution = pathToFileURL(
+        createRequire(process.cwd()).resolve(cjsSpecifier)
+      ).toString();
+      rememberIsProbablyEntrypoint.add(resolution);
+      rememberResolvedViaCommonjsFallback.add(resolution);
+      return { url: resolution, format: 'commonjs' };
+    } catch (commonjsResolverError) {
+      throw esmResolverError;
+    }
+  }
+
+  function formatForLoad(
+    url: string,
+    context: { format?: NodeLoaderHooksFormat | string | null }
+  ): NodeLoaderHooksFormat {
+    return (context.format ??
+      getFormat(url, context, nodeGetFormatImplementation.defaultGetFormat)
+        .format) as NodeLoaderHooksFormat;
+  }
+
+  function getFormat(
+    url: string,
+    context: {},
+    defaultGetFormat: (
+      url: string,
+      context: {},
+      defaultGetFormat: any
+    ) => { format: NodeLoaderHooksFormat }
+  ): { format: NodeLoaderHooksFormat } {
     const defer = (overrideUrl: string = url) =>
       defaultGetFormat(overrideUrl, context, defaultGetFormat);
 
     // See: https://github.com/nodejs/node/discussions/41711
     // nodejs will likely implement a similar fallback.  Till then, we can do our users a favor and fallback today.
-    async function entrypointFallback(
-      cb: () => ReturnType<typeof getFormat>
-    ): ReturnType<typeof getFormat> {
+    function entrypointFallback(cb: () => { format: NodeLoaderHooksFormat }): {
+      format: NodeLoaderHooksFormat;
+    } {
       try {
-        return await cb();
+        return cb();
       } catch (getFormatError) {
         if (!rememberIsProbablyEntrypoint.has(url)) throw getFormatError;
         return { format: 'commonjs' };
       }
     }
 
-    const parsed = parseUrl(url);
+    const parsed = parseSpecifier(url);
 
     if (!isFileUrlOrNodeStyleSpecifier(parsed)) {
       return entrypointFallback(defer);
@@ -330,12 +458,12 @@ export function createEsmHooks(tsNodeService: Service) {
     const tsNodeIgnored = tsNodeService.ignored(nativePath);
     const nodeEquivalentExt = extensions.nodeEquivalents.get(ext);
     if (nodeEquivalentExt && !tsNodeIgnored) {
-      nodeSays = await entrypointFallback(() =>
-        defer(formatUrl(pathToFileURL(nativePath + nodeEquivalentExt)))
+      nodeSays = entrypointFallback(() =>
+        defer(pathToFileURL(nativePath + nodeEquivalentExt).href)
       );
     } else {
       try {
-        nodeSays = await entrypointFallback(defer);
+        nodeSays = entrypointFallback(defer);
       } catch (e) {
         if (
           e instanceof Error &&
@@ -370,39 +498,47 @@ export function createEsmHooks(tsNodeService: Service) {
     return nodeSays;
   }
 
-  async function transformSource(
+  /** Compile `source` if ts-node handles `url`; undefined means "leave it to node" */
+  function transformSource(
     source: string | Buffer,
-    context: { url: string; format: NodeLoaderHooksFormat },
-    defaultTransformSource: typeof transformSource
-  ): Promise<{ source: string | Buffer }> {
-    if (source === null || source === undefined) {
-      throw new Error('No source');
-    }
-
-    const defer = () =>
-      defaultTransformSource(source, context, defaultTransformSource);
-
+    url: string
+  ): string | undefined {
+    const parsed = parseSpecifier(url);
+    if (!isFileUrlOrNodeStyleSpecifier(parsed)) return undefined;
+    const nativePath = fileURLToPath(url);
+    if (tsNodeService.ignored(nativePath)) return undefined;
     const sourceAsString =
       typeof source === 'string' ? source : source.toString('utf8');
-
-    const { url } = context;
-    const parsed = parseUrl(url);
-
-    if (!isFileUrlOrNodeStyleSpecifier(parsed)) {
-      return defer();
-    }
-    const nativePath = fileURLToPath(url);
-
-    if (tsNodeService.ignored(nativePath)) {
-      return defer();
-    }
-
-    const emittedJs = tsNodeService.compile(sourceAsString, nativePath);
-
-    return { source: emittedJs };
+    return tsNodeService.compile(sourceAsString, nativePath);
   }
 
-  return hooksAPI;
+  function transformLoadedSource(
+    url: string,
+    format: string,
+    rawSource: string | Buffer | ArrayBuffer | null | undefined
+  ): string | Buffer {
+    if (rawSource === undefined || rawSource === null) {
+      throw new Error(
+        `Failed to load raw source: Format was '${format}' and url was '${url}''.`
+      );
+    }
+    const source =
+      rawSource instanceof ArrayBuffer || ArrayBuffer.isView(rawSource)
+        ? Buffer.from(rawSource as Uint8Array)
+        : rawSource;
+    return transformSource(source, url) ?? source;
+  }
+
+  return {
+    nodeResolveImplementation,
+    shouldResolve,
+    rememberEntrypoint,
+    resolveEntrypointViaCommonjs,
+    formatForLoad,
+    getFormat,
+    transformSource,
+    transformLoadedSource,
+  };
 }
 
 async function addShortCircuitFlag<T>(fn: () => Promise<T>) {
@@ -413,4 +549,28 @@ async function addShortCircuitFlag<T>(fn: () => Promise<T>) {
     ...ret,
     shortCircuit: true,
   };
+}
+
+interface ParsedSpecifier {
+  /** Lower-cased scheme with trailing colon, like `url.parse()`; null for paths and bare specifiers */
+  protocol: string | null;
+  hostname: string | null;
+  pathname: string | null;
+}
+
+/**
+ * The parts of `url.parse()` the hooks need.  `url.parse()` is deprecated
+ * (DEP0169) and warns on node 24+ when called outside node_modules.
+ */
+function parseSpecifier(specifier: string): ParsedSpecifier {
+  const scheme = /^([a-zA-Z][a-zA-Z\d+\-.]*):/.exec(specifier);
+  if (!scheme) return { protocol: null, hostname: null, pathname: specifier };
+  const protocol = `${scheme[1].toLowerCase()}:`;
+  if (protocol !== 'file:') return { protocol, hostname: null, pathname: null };
+  try {
+    const url = new URL(specifier);
+    return { protocol, hostname: url.hostname, pathname: url.pathname };
+  } catch {
+    return { protocol, hostname: null, pathname: null };
+  }
 }

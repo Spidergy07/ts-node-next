@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import { pathToFileURL } from 'url';
 import { versionGteLt } from '../util';
 import { argPrefix, compress } from './argv-payload';
+import { getEsmHookMode } from './esm-hook-mode';
 
 /**
  * @internal
@@ -16,14 +17,21 @@ export function callInChild(state: BootstrapState) {
       '`ts-node-esm` and `ts-node --esm` require node version 12.17.0 or newer.'
     );
   }
+  // On node 20+ the child installs its hooks itself, see child-entrypoint.ts
+  const loaderArgs =
+    getEsmHookMode() === 'loader'
+      ? [
+          '--loader',
+          // Node on Windows doesn't like `c:\` absolute paths here; must be `file:///c:/`
+          pathToFileURL(require.resolve('../../child-loader.mjs')).toString(),
+        ]
+      : [];
   const child = spawn(
     process.execPath,
     [
       '--require',
       require.resolve('./child-require.js'),
-      '--loader',
-      // Node on Windows doesn't like `c:\` absolute paths here; must be `file:///c:/`
-      pathToFileURL(require.resolve('../../child-loader.mjs')).toString(),
+      ...loaderArgs,
       require.resolve('./child-entrypoint.js'),
       `${argPrefix}${compress(state)}`,
       ...state.parseArgvResult.restArgs,
