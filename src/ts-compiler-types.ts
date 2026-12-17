@@ -85,6 +85,8 @@ export interface TSInternal {
     host: TSInternal.ConvertToTSConfigHost
   ): any;
   libs?: string[];
+  // Internal helper; exported on the `ts` namespace since TS 4.x
+  getEmitScriptTarget?(compilerOptions: _ts.CompilerOptions): _ts.ScriptTarget;
   Diagnostics: {
     File_0_not_found: _ts.DiagnosticMessage;
   };

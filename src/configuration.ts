@@ -16,7 +16,16 @@ import {
   attemptRequireWithV8CompileCache,
   createProjectLocalResolveHelper,
   getBasePathForProjectLocalDependencyResolution,
+  versionGteLt,
 } from './util';
+import {
+  adaptCompilerOptionsForFallback,
+  CompilerFallbackInfo,
+  createMissingFallbackError,
+  filterTs7OnlyOptionErrors,
+  hasUsableCompilerApi,
+  resolveFallbackCompiler,
+} from './compiler-fallback';
 
 /**
  * TypeScript compiler option values required by `ts-node` which cannot be overridden.
@@ -33,7 +42,11 @@ const TS_NODE_COMPILER_OPTIONS = {
 /*
  * Do post-processing on config options to support `ts-node`.
  */
-function fixConfig(ts: TSCommon, config: _ts.ParsedCommandLine) {
+function fixConfig(
+  usingFallbackCompiler: boolean,
+  ts: TSCommon,
+  config: _ts.ParsedCommandLine
+) {
   // Delete options that *should not* be passed through.
   delete config.options.out;
   delete config.options.outFile;
@@ -43,13 +56,25 @@ function fixConfig(ts: TSCommon, config: _ts.ParsedCommandLine) {
   delete config.options.emitDeclarationOnly;
 
   // Target ES5 output by default (instead of ES3).
+  // TypeScript 6 deprecated ES5 and TypeScript 7 removed it; from 6.0 on, use the
+  // compiler's own default (ES2025), which is also what `tsc` emits.
   if (config.options.target === undefined) {
-    config.options.target = ts.ScriptTarget.ES5;
+    const tsInternal = ts as any as TSInternal;
+    config.options.target =
+      versionGteLt(ts.version, '6.0.0') &&
+      typeof tsInternal.getEmitScriptTarget === 'function'
+        ? tsInternal.getEmitScriptTarget(config.options)
+        : ts.ScriptTarget.ES5;
   }
 
   // Target CommonJS modules by default (instead of magically switching to ES6 when the target is ES6).
   if (config.options.module === undefined) {
     config.options.module = ts.ModuleKind.CommonJS;
+  }
+
+  if (usingFallbackCompiler) {
+    adaptCompilerOptionsForFallback(config.options);
+    config.errors = filterTs7OnlyOptionErrors(ts, config.errors);
   }
 
   return config;
@@ -69,14 +94,14 @@ export function findAndReadConfig(rawOptions: CreateOptions) {
     rawOptions.project,
     cwd
   );
-  let { compiler, ts } = resolveAndLoadCompiler(
+  let { compiler, ts, compilerFallback } = resolveAndLoadCompiler(
     compilerName,
     projectLocalResolveDir
   );
 
   // Read config file and merge new options between env and CLI options.
   const { configFilePath, config, tsNodeOptionsFromTsconfig, optionBasePaths } =
-    readConfig(cwd, ts, rawOptions);
+    readConfig(cwd, ts, rawOptions, compilerFallback !== undefined);
 
   const options = assign<RegisterOptions>(
     {},
@@ -100,7 +125,7 @@ export function findAndReadConfig(rawOptions: CreateOptions) {
       rawOptions.project,
       cwd
     );
-    ({ compiler } = resolveCompiler(
+    ({ compiler, compilerFallback } = resolveCompiler(
       options.compiler,
       optionBasePaths.compiler ?? projectLocalResolveDir
     ));
@@ -114,6 +139,7 @@ export function findAndReadConfig(rawOptions: CreateOptions) {
     configFilePath,
     cwd,
     compiler,
+    compilerFallback,
   };
 }
 
@@ -129,7 +155,9 @@ export function findAndReadConfig(rawOptions: CreateOptions) {
 export function readConfig(
   cwd: string,
   ts: TSCommon,
-  rawApiOptions: CreateOptions
+  rawApiOptions: CreateOptions,
+  /** True when `ts` is the TypeScript 6 API standing in for a compiler without one (TypeScript 7) */
+  usingFallbackCompiler = false
 ): {
   /**
    * Path of tsconfig file if one was loaded
@@ -321,6 +349,7 @@ export function readConfig(
   );
 
   const fixedConfig = fixConfig(
+    usingFallbackCompiler,
     ts,
     ts.parseJsonConfigFileContent(
       config,
@@ -355,16 +384,60 @@ export function resolveAndLoadCompiler(
   name: string | undefined,
   relativeToPath: string
 ) {
-  const { compiler } = resolveCompiler(name, relativeToPath);
+  const { compiler, compilerFallback } = resolveCompiler(name, relativeToPath);
   const ts = loadCompiler(compiler);
-  return { compiler, ts };
+  return { compiler, ts, compilerFallback };
 }
 
-function resolveCompiler(name: string | undefined, relativeToPath: string) {
+/**
+ * Resolve the compiler module.  When it does not expose the JavaScript compiler
+ * API (TypeScript 7.x), resolve the TypeScript 6 API instead.
+ * @internal
+ */
+export function resolveCompiler(
+  name: string | undefined,
+  relativeToPath: string
+): { compiler: string; compilerFallback: CompilerFallbackInfo | undefined } {
+  const requestedName = name || 'typescript';
   const projectLocalResolveHelper =
     createProjectLocalResolveHelper(relativeToPath);
-  const compiler = projectLocalResolveHelper(name || 'typescript', true);
-  return { compiler };
+  let compiler: string | undefined;
+  let resolveError: unknown;
+  try {
+    compiler = projectLocalResolveHelper(requestedName, true);
+  } catch (error) {
+    // A missing `typescript` is not fatal: the TypeScript 6 API below can take
+    // its place.  A missing custom compiler is.
+    if (name && name !== 'typescript') throw error;
+    resolveError = error;
+  }
+  let rejectedVersion: string | undefined;
+  if (compiler !== undefined) {
+    const loaded = loadCompiler(compiler) as unknown;
+    if (hasUsableCompilerApi(loaded)) {
+      return { compiler, compilerFallback: undefined };
+    }
+    const version = (loaded as { version?: unknown } | undefined)?.version;
+    rejectedVersion = typeof version === 'string' ? version : undefined;
+  }
+  const fallback = resolveFallbackCompiler(relativeToPath);
+  if (fallback === undefined) {
+    if (compiler === undefined) throw resolveError;
+    throw createMissingFallbackError(requestedName, compiler, rejectedVersion);
+  }
+  const fallbackTs = loadCompiler(fallback);
+  if (!hasUsableCompilerApi(fallbackTs)) {
+    throw createMissingFallbackError(requestedName, compiler, rejectedVersion);
+  }
+  return {
+    compiler: fallback,
+    compilerFallback: {
+      rejectedName: requestedName,
+      rejectedPath: compiler,
+      rejectedVersion,
+      fallbackVersion: fallbackTs.version,
+    },
+  };
 }
 
 /** @internal */

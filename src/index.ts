@@ -21,6 +21,7 @@ import {
   yn,
 } from './util';
 import { findAndReadConfig, loadCompiler } from './configuration';
+import type { CompilerFallbackInfo } from './compiler-fallback';
 import type { TSCommon, TSInternal } from './ts-compiler-types';
 import {
   createModuleTypeClassifier,
@@ -514,6 +515,12 @@ export interface Service {
   ts: TSCommon;
   /** @internal */
   compilerPath: string;
+  /**
+   * Set when the requested compiler (for example `typescript@7`) had no JavaScript
+   * API and ts-node-next loaded the TypeScript 6 API from `@typescript/typescript6` instead.
+   * @internal
+   */
+  compilerFallback: CompilerFallbackInfo | undefined;
   config: _ts.ParsedCommandLine;
   options: RegisterOptions;
   enabled(enabled?: boolean): boolean;
@@ -634,6 +641,7 @@ export function createFromPreloadedConfig(
     options,
     config,
     compiler,
+    compilerFallback,
     projectLocalResolveDir,
     optionBasePaths,
   } = foundConfigResult;
@@ -1520,6 +1528,7 @@ export function createFromPreloadedConfig(
     [TS_NODE_SERVICE_BRAND]: true,
     ts,
     compilerPath: compiler,
+    compilerFallback,
     config,
     compile,
     getTypeInfo,
