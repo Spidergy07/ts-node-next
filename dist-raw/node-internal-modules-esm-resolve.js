@@ -39,7 +39,6 @@ const { NativeModule } = require('./node-nativemodule');
 const {
   realpathSync,
   statSync,
-  Stats,
 } = require('fs');
 // const { getOptionValue } = require('internal/options');
 const { getOptionValue } = require('./node-options');
@@ -143,7 +142,13 @@ const packageJSONCache = new SafeMap();  /* string -> PackageConfig */
 const statSupportsThrowIfNoEntry = versionGteLt(process.versions.node, '15.3.0') ||
   versionGteLt(process.versions.node, '14.17.0', '15.0.0');
 const tryStatSync = statSupportsThrowIfNoEntry ? tryStatSyncWithoutErrors : tryStatSyncWithErrors;
-const statsIfNotFound = new Stats();
+// `new fs.Stats()` is deprecated (DEP0180) and warns on node 22+.  A plain object
+// answering the two questions this file asks is enough.
+// From ts-node-maintained (https://github.com/thetutlage/ts-node-maintained), fixes TypeStrong/ts-node#2116
+const statsIfNotFound = {
+  isFile() { return false; },
+  isDirectory() { return false; },
+};
 function tryStatSyncWithoutErrors(path) {
   const stats = statSync(path, { throwIfNoEntry: false });
   if(stats != null) return stats;
