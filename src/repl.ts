@@ -387,7 +387,8 @@ export function createRepl(options: CreateReplOptions = {}) {
             (name) =>
               !name.startsWith('_') &&
               !name.includes('/') &&
-              !['console', 'module', 'process'].includes(name)
+              !['console', 'module', 'process'].includes(name) &&
+              isIdentifierName(name)
           )
           .map((name) => `declare import ${name} = require('${name}')`)
           .join(';')}\n`;
@@ -421,7 +422,12 @@ export function createRepl(options: CreateReplOptions = {}) {
     });
 
     // Set up REPL history when available natively via node.js >= 11.
-    if (repl.setupHistory) {
+    //
+    // Only when the REPL is interactive: node passes an empty history path when
+    // it is not attached to a terminal, and opening the file anyway leaves a
+    // handle for the process to close during garbage collection, which node 22+
+    // treats as an error.  From KrzysztofZawisla/ts-node-typescript-7-compatible.
+    if (repl.setupHistory && (repl as any).terminal) {
       const historyPath =
         env.TS_NODE_HISTORY || join(homedir(), '.ts_node_repl_history');
 
@@ -752,6 +758,18 @@ const topLevelAwaitDiagnosticCodes = [
 /**
  * Check if a function can recover gracefully.
  */
+/**
+ * Whether `name` can be used as an identifier in a `declare import` statement.
+ *
+ * Newer versions of node list `node:`-only builtins (`node:test`, `node:sqlite`,
+ * ...) in `builtinModules`.  They cannot appear in an `import x = require()` and
+ * would turn every REPL input into a syntax error.
+ * From KrzysztofZawisla/ts-node-typescript-7-compatible.
+ */
+function isIdentifierName(name: string) {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
+}
+
 function isRecoverable(error: TSError) {
   return error.diagnosticCodes.every((code) => {
     const deps = RECOVERY_CODES.get(code);
