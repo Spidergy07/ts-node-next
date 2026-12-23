@@ -1,6 +1,6 @@
 {
   "name": "ts-node-next",
-  "version": "10.10.0",
+  "version": "10.10.1",
   "description": "Maintained fork of ts-node 10 that keeps working when your project installs TypeScript 7, by falling back to the TypeScript 6 API",
   "main": "dist/index.js",
   "exports": {
